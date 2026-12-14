@@ -1,0 +1,5 @@
+# tiktok/
+videos/raw_json.zip contains the results from the data collection, without the new transcripts and without the NER results, also in .json and not .jsonl
+
+name_standard:
+- tiktok : create a dict that maps the username to the name_standard from YouTube. Also added manually reconqueteofficiel:REC

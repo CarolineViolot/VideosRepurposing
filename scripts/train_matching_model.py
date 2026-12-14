@@ -2,7 +2,8 @@
 scripts/train_matching_model.py
 ----------------------------
 Trains the production transcript-matching classifier (logistic regression on
-fuzzy Levenshtein ratios) on all labeled pairs (YouTube-only + YouTube x TikTok),
+fuzzy Levenshtein ratios, rapidfuzz, and the longest block of identical text between
+the two transcripts) on all labeled pairs (YouTube-only + YouTube x TikTok),
 picks the probability threshold that maximizes F1, and saves the artefacts.
 
 Outputs:
@@ -24,20 +25,22 @@ if os.path.isdir("../data/"):
     os.chdir("../")
 
 from src.transcript_matching import (clean_transcripts, compute_ratios,
-                                     extract_short_transcript, process_pairs)
+                                     extract_short_transcript, process_pairs,
+                                     add_transcript_to_video_pairs)
 
 PLATFORMS = ["youtube", "tiktok"]
 CHANNEL_TYPES = ["news", "pp"]
 YEARS = ["2022", "2024"]
 
+ANNOTATION_DIR = "data/pairs_of_transcripts/annotation"
 YT_ANNOTATION_FILES = [
-    "data/youtube/transcripts/manual_annotations/similarities_same_channel_news_2024_labeled.xlsx",
-    "data/youtube/transcripts/manual_annotations/similarities_same_channel_polit_2024_labeled.xlsx",
-    "data/youtube/transcripts/manual_annotations/similarities_diff_channel_polit_2024_labeled.xlsx",
+    f"{ANNOTATION_DIR}/pairs_yt_same_channel_nm_2024_k3_labeled.xlsx",
+    f"{ANNOTATION_DIR}/pairs_yt_same_channel_pp_2024_k3_labeled.xlsx",
+    f"{ANNOTATION_DIR}/pairs_diff_channels_yt_pp_yt_nm_2024_k3_labeled.xlsx",
 ]
 YT_TT_ANNOTATION_FILES = [
-    "data/pairs_of_transcripts/annotation/pairs_yt_tt_nm_2022_to_annotate.xlsx",
-    "data/pairs_of_transcripts/annotation/pairs_yt_tt_pp_2024_to_annotate.xlsx",
+    f"{ANNOTATION_DIR}/pairs_same_actor_yt_tt_nm_2024_k3_labeled.xlsx",
+    f"{ANNOTATION_DIR}/pairs_same_actor_yt_tt_pp_2024_k3_labeled.xlsx",
 ]
 
 FEATURE_COLUMNS = [
@@ -47,8 +50,18 @@ FEATURE_COLUMNS = [
     "sortratio_cut_t2",
     "setratio_cut_t1",
     "setratio_cut_t2",
+    "longestblock_cut_t1",
+    "longestblock_cut_t2",
+    "longestblockshare_cut_t1",
+    "longestblockshare_cut_t2",
 ]
-CUT_LENGTH = 2000
+# Matching setting used everywhere (training, pair distances in compute_distances_w_preprocessing,
+# classification in classify_and_build_graphs): transcript preprocessing and cut length
+PREPROCESSING = {"strip_accents": False, "lowercase": False, "remove_brackets": False, "remove_openers": False}
+CUT_LENGTH = 5000
+# distance files are named after the setting, so that files computed with another setting are never mixed in
+# ("_rf": rapidfuzz ratios + longest block; the older files, fuzzywuzzy ratios only, have no suffix)
+DISTANCES_SUFFIX = "w_d_" + ("-".join(k for k, v in PREPROCESSING.items() if v) or "none") + f"_cut{CUT_LENGTH}_rf"
 
 MODEL_PATH = "data/model.pkl"
 THRESHOLD_PATH = "data/best_thr.txt"
@@ -69,48 +82,20 @@ def load_all_transcripts() -> pd.DataFrame:
 
     transcripts = pd.concat(frames).dropna(subset="transcript")
     transcripts["videoId"] = transcripts["videoId"].apply(str)
-    transcripts["transcript_clean"] = transcripts["transcript"].apply(
-        clean_transcripts,
-        strip_accents=True, lowercase=True, remove_brackets=True, remove_openers=False
-    )
+    transcripts["transcript_clean"] = transcripts["transcript"].apply(clean_transcripts, **PREPROCESSING)
     print(f"{len(transcripts):,} transcripts loaded")
     return transcripts
 
 
 def prepare_labeled_pairs(labeled_pairs: pd.DataFrame, transcripts: pd.DataFrame) -> pd.DataFrame:
     """Merge transcript text into a labeled-pairs dataframe and add binary label."""
-    initial_length = len(labeled_pairs)
     labeled_pairs = labeled_pairs.dropna(subset="Label").copy()
 
-    valid_labels = {"No", "Yes, one whole fragment", "Yes, cut fragments", "Yes"}
+    valid_labels = {0, 1}
     assert set(labeled_pairs.Label) - valid_labels == set(), set(labeled_pairs.Label)
 
-    id_name = "id" if ("id1" in labeled_pairs.columns) else "videoId"
-
-    def clean_id(x):
-        return (x.replace("www.youtube.com/shorts/", "")
-                 .replace("www.youtube.com/watch?v=", "")
-                 .replace("www.tiktok.com/@user/video/", ""))
-
-    labeled_pairs["videoId1"] = labeled_pairs[f"{id_name}1"].apply(clean_id)
-    labeled_pairs["videoId2"] = labeled_pairs[f"{id_name}2"].apply(clean_id)
-    labeled_pairs["id1,id2"] = labeled_pairs["videoId1"] + labeled_pairs["videoId2"]
-
-    for i in ["1", "2"]:
-        labeled_pairs = (
-            labeled_pairs
-            .merge(transcripts[["videoId", "transcript", "transcript_clean"]],
-                   left_on=f"videoId{i}", right_on="videoId")
-            .rename(columns={"transcript_clean": f"transcript_clean{i}", "transcript": f"transcript{i}"})
-            .drop(columns=["videoId"])
-        )
-
-    if len(labeled_pairs) != initial_length:
-        print(f"Length mismatch: {initial_length} -> {len(labeled_pairs)}")
-
-    labeled_pairs = labeled_pairs[labeled_pairs.transcript1.str.len() > 50]
-    labeled_pairs = labeled_pairs[labeled_pairs.transcript2.str.len() > 50]
-    labeled_pairs["label_binary"] = (labeled_pairs["Label"] != "No").astype(int)
+    labeled_pairs=add_transcript_to_video_pairs(labeled_pairs, transcripts)
+    labeled_pairs["label_binary"] = (labeled_pairs["Label"] != 0).astype(int)
     return labeled_pairs
 
 

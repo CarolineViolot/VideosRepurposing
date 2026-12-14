@@ -20,5 +20,6 @@ Figures/*
 tests/pipeline/data/
 .env
 REORG_PLAN.md
+MATCHING_MODEL_PLAN.md
 
 notebooks/PoliticalAgendaSetting/*

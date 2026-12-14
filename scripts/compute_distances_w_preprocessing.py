@@ -1,11 +1,17 @@
 """
 scripts/compute_distances_w_preprocessing.py
 ----------------------------
-Computes fuzzy ratios (partial / token-sort / token-set) between the transcripts
-of candidate video pairs, after the requested preprocessing. Input is a pairs csv
+Computes fuzzy ratios (partial / token-sort / token-set, rapidfuzz) and the longest block
+of identical text between the transcripts of candidate video pairs, after the requested
+preprocessing. Input is a pairs csv
 (videoId1, videoId2); transcripts are looked up in the {year} video files, and
 only ids + ratio columns are appended to --output_filename (resumable, pairs
 already in the output are skipped).
+
+Preprocessing and cut default to the matching setting of train_matching_model
+(PREPROCESSING, CUT_LENGTH), and the output defaults to <pairs>_<DISTANCES_SUFFIX>.csv
+(e.g. pairs_yt_same_channel_pp_2024_w_d_none_cut5000_rf.csv), so distances computed
+with another setting are never mixed in.
 
 
 Without arguments, runs the 2024 production batch (see __main__); see
@@ -21,6 +27,7 @@ if os.path.isdir("../data/"):
     os.chdir("../")
 
 from src.transcript_matching import add_distances
+from scripts.train_matching_model import CUT_LENGTH, DISTANCES_SUFFIX, PREPROCESSING
 
 logger = logging.getLogger(__name__)
 
@@ -37,21 +44,29 @@ logging.basicConfig(filename='logs/transcript_matching.log', level=logging.DEBUG
 def parse_args():
     parser = argparse.ArgumentParser(description="Benchmark various parameters on transcripts matching.")
 
-    parser.add_argument('--strip_accents', type=int, required=False, default=1, help="remove accent")
-    parser.add_argument('--lowercase', type=int, required=False, default=1, help="put text in lowercase")
-    parser.add_argument('--remove_brackets', type=int, required=False, default=1, help="remove_brackets")
-    parser.add_argument('--remove_openers', type=int, required=False, default=0,
+    # defaults: the matching setting of train_matching_model (PREPROCESSING, CUT_LENGTH)
+    parser.add_argument('--strip_accents', type=int, required=False, default=int(PREPROCESSING["strip_accents"]),
+                        help="remove accent")
+    parser.add_argument('--lowercase', type=int, required=False, default=int(PREPROCESSING["lowercase"]),
+                        help="put text in lowercase")
+    parser.add_argument('--remove_brackets', type=int, required=False, default=int(PREPROCESSING["remove_brackets"]),
+                        help="remove_brackets")
+    parser.add_argument('--remove_openers', type=int, required=False, default=int(PREPROCESSING["remove_openers"]),
                         help="remove openers (bonjour, bonsoir, etc.)")
-    parser.add_argument('--cut_transcripts', type=int, required=False, default=0,
+    parser.add_argument('--cut_transcripts', type=int, required=False, default=CUT_LENGTH,
                         help="threshold for cutting transcripts, if 0 no cut")
     parser.add_argument('--input_filename', type=str, required=True,
                         help="filename from which to read transcripts pairs")
-    parser.add_argument('--output_filename', type=str, required=True, help="filename to save")
+    parser.add_argument('--output_filename', type=str, required=False, default=None,
+                        help=f"filename to save (default: the input file name + _{DISTANCES_SUFFIX})")
     parser.add_argument('--chunksize', type=int, required=False, default=0,
                         help="chunksize for pd.read_csv if necessary")
     parser.add_argument('--year', type=str, required=True,
                         help="year of the video files to read transcripts from")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.output_filename is None:
+        args.output_filename = args.input_filename.replace('.csv', f'_{DISTANCES_SUFFIX}.csv')
+    return args
 
 
 def load_already_done_pairs(filename):
@@ -151,11 +166,9 @@ if __name__ == "__main__":
         f'data/pairs_of_transcripts/pairs_yt_same_channel_nm_{year}.csv',
         f'data/pairs_of_transcripts/pairs_yt_same_channel_pp_{year}.csv',
     ]:
-        output_filename = input_filename.replace('.csv', '_w_d.csv')
+        # preprocessing, cut and output name: the defaults (matching setting of train_matching_model)
         sys.argv = ['compute_distances_w_preprocessing.py',
                     '--input_filename', input_filename,
-                    '--output_filename', output_filename,
-                    '--cut_transcripts', '2000',
                     '--chunksize', '100',
                     '--year', year]
         main()

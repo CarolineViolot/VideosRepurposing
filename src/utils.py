@@ -267,3 +267,15 @@ def append_if_exists_save_otherwise(df, df_filename, logger):
         df.to_csv(df_filename, index=False, header=False, mode='a')
     else:
         df.to_csv(df_filename, index=False)
+
+
+def print_transcript(video_id):
+    filepath = input("enter the filepath where the videoId appears (use grep -l <videoid> data/tiktok/videos/*.jsonl or grep -l <videoid> data/youtube/videos/*.jsonl)")
+    platform=get_platform(video_id)
+    print(platform)
+    if platform == "youtube":
+        df = pd.read_json(filepath, lines=True, dtype={"videoId": str})
+        print(df[df["videoId"] == video_id]["transcript"].values[0])
+    if platform == "tiktok":
+        df = pd.read_json(filepath, lines=True, dtype={"id": str})
+        print(df[df["id"] == video_id]["voice_to_text"].values[0])

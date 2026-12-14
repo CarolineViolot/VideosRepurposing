@@ -8,7 +8,8 @@ classified as matches (with the delay between the two uploads).
 
 Inputs:
   - data/model.pkl, data/best_thr.txt
-  - data/pairs_of_transcripts/*_2024_w_d.csv (pairs with distances)
+  - data/pairs_of_transcripts/*_2024_<DISTANCES_SUFFIX>.csv (pairs with distances, computed with
+    the matching setting of train_matching_model, e.g. *_2024_w_d_none_cut5000.csv)
   - data/{youtube,tiktok}/{videos,channels}/...
 Outputs:
   - data/pairs_of_transcripts/classified/*_2024_classified.csv
@@ -37,6 +38,7 @@ if os.path.isdir("../data/"):
 
 from src.transcript_matching import add_transcript_to_video_pairs, classify_pairs, clean_transcripts
 from scripts.project_config import CHANNEL_TYPES, YEARS, get_politician2party
+from scripts.train_matching_model import DISTANCES_SUFFIX, PREPROCESSING
 
 PLATFORMS = ["youtube", "tiktok"]
 YEAR = "2024"
@@ -86,8 +88,7 @@ def load_videos() -> pd.DataFrame:
 def load_transcripts(videos: pd.DataFrame) -> pd.DataFrame:
     transcripts = videos[["videoId", "transcript"]].dropna(subset="transcript").copy()
     transcripts["transcript_clean"] = transcripts["transcript"].apply(
-        clean_transcripts,
-        strip_accents=True, lowercase=True, remove_brackets=True, remove_openers=False)
+        clean_transcripts, **PREPROCESSING)
     return transcripts
 
 
@@ -111,7 +112,7 @@ def get_classified_pairs(filename, transcripts, model, best_thr):
 def classify_all_pairs(transcripts, model, best_thr, classified_dir) -> dict:
     pairs = {}
     for name in PAIRS_FILES:
-        pairs[name] = get_classified_pairs(f"{PAIRS_DIR}/{name}_w_d.csv", transcripts, model, best_thr)
+        pairs[name] = get_classified_pairs(f"{PAIRS_DIR}/{name}_{DISTANCES_SUFFIX}.csv", transcripts, model, best_thr)
         pairs[name].to_csv(f"{classified_dir}/{name}_classified.csv", index=False)
         print(f"{name}: {int(pairs[name].predicted_label.sum())}/{len(pairs[name])} pairs classified as matches")
     return pairs

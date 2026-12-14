@@ -4,7 +4,9 @@ import warnings
 import pandas as pd
 import numpy as np
 from joblib import Parallel, delayed
-from fuzzywuzzy import fuzz as fw
+from rapidfuzz import fuzz
+from rapidfuzz.distance import Indel
+from rapidfuzz.utils import default_process
 
 
 BRACKET_TAGS = [
@@ -78,8 +80,9 @@ def create_model_feature_dict(columns_name):
     """
     model_features_dict = {}
 
+    # 'longestblockshare' before 'longestblock', which it contains
     for col in columns_name:
-        for ratio_type in ['partialratio', 'sortratio', 'setratio']:
+        for ratio_type in ['partialratio', 'sortratio', 'setratio', 'longestblockshare', 'longestblock']:
             if ratio_type in col:
                 suffix = '_cut_t1' if 'cut_t1' in col else ('_cut_t2' if 'cut_t2' in col else '')
                 model_features_dict[col] = f'{ratio_type}{suffix}'
@@ -121,42 +124,51 @@ def get_model_coeffs(model):
     return model_weights
 
 
+PAIR_FEATURES = ["partialratio", "sortratio", "setratio", "longestblock", "longestblockshare"]
+
+
+def partial_ratio_and_longest_block(t1: str, t2: str) -> tuple:
+    """Partial ratio (rapidfuzz), and the longest contiguous block of identical text between the
+    shorter transcript and the window of the longer one it is aligned with: in characters, and as
+    a share of the shorter transcript."""
+    shorter, longer = (t1, t2) if len(t1) <= len(t2) else (t2, t1)
+    if not shorter:
+        return 0.0, 0, 0.0
+    alignment = fuzz.partial_ratio_alignment(shorter, longer)
+    blocks = Indel.opcodes(shorter[alignment.src_start:alignment.src_end],
+                           longer[alignment.dest_start:alignment.dest_end]).as_matching_blocks()
+    longest_block = max((block.size for block in blocks), default=0)
+    return alignment.score, longest_block, longest_block / len(shorter)
+
+
+def pair_features(t1: str, t2: str) -> tuple:
+    """The PAIR_FEATURES of one pair of transcripts. Token ratios use rapidfuzz's default_process
+    (lowercase, non-alphanumeric characters removed), as fuzzywuzzy did by default."""
+    partial, longest_block, longest_block_share = partial_ratio_and_longest_block(t1, t2)
+    return (partial,
+            fuzz.token_sort_ratio(t1, t2, processor=default_process),
+            fuzz.token_set_ratio(t1, t2, processor=default_process),
+            longest_block, longest_block_share)
+
+
 def compute_ratios(pairs_df: pd.DataFrame, preprocessing_summary: str, transcript_col_1: str,
                    transcript_col_2: str):
-    # Calculate lengths
+    """Adds the PAIR_FEATURES columns, named fw.<feature><preprocessing_summary>."""
     data = list(zip(pairs_df[transcript_col_1], pairs_df[transcript_col_2]))
     lengths = [len(t1) + len(t2) for t1, t2 in data]
 
     # Sort by length (longest first) - helps balance load
     sorted_indices = np.argsort(lengths)[::-1]  # Descending order
-    sorted_data = [data[i] for i in sorted_indices]
-
-    # Process
-    results_partialratio = Parallel(n_jobs=8, batch_size=1)(
-        delayed(fw.partial_ratio)(t1, t2) for t1, t2 in sorted_data
-    )
-    results_sort_ratio = Parallel(n_jobs=8, batch_size=1)(
-        delayed(fw.token_sort_ratio)(t1, t2) for t1, t2 in sorted_data
-    )
-    results_set_ratio = Parallel(n_jobs=8, batch_size=1)(
-        delayed(fw.token_set_ratio)(t1, t2) for t1, t2 in sorted_data
+    results_sorted = Parallel(n_jobs=8, batch_size=1)(
+        delayed(pair_features)(*data[i]) for i in sorted_indices
     )
 
     # Unsort results back to original order
     results = [None] * len(data)
-    for i, result in zip(sorted_indices, results_partialratio):
+    for i, result in zip(sorted_indices, results_sorted):
         results[i] = result
-    pairs_df[f"fw.partialratio{preprocessing_summary}"] = results
-
-    results = [None] * len(data)
-    for i, result in zip(sorted_indices, results_sort_ratio):
-        results[i] = result
-    pairs_df[f"fw.sortratio{preprocessing_summary}"] = results
-
-    results = [None] * len(data)
-    for i, result in zip(sorted_indices, results_set_ratio):
-        results[i] = result
-    pairs_df[f"fw.setratio{preprocessing_summary}"] = results
+    for j, feature in enumerate(PAIR_FEATURES):
+        pairs_df[f"fw.{feature}{preprocessing_summary}"] = [result[j] for result in results]
 
     return pairs_df
 
@@ -200,44 +212,34 @@ def add_distances(pairs_df, args_dict, preprocessing_summary, keep_all_columns=F
         preprocessing_summary = preprocessing_summary + f"cut_{args_dict['cut_transcripts']}"
         if keep_all_columns:
             return pairs_df, preprocessing_summary
-        return pairs_df[['videoId1', 'videoId2', 'fw.partialratio_cut_t1', 'fw.sortratio_cut_t1',
-                         'fw.setratio_cut_t1', 'fw.partialratio_cut_t2', 'fw.sortratio_cut_t2',
-                         'fw.setratio_cut_t2']], preprocessing_summary
+        return pairs_df[['videoId1', 'videoId2']
+                        + [f'fw.{feature}_cut_t{t}' for t in (1, 2) for feature in PAIR_FEATURES]], preprocessing_summary
     else:
         pairs_df = compute_ratios(
             pairs_df, preprocessing_summary, "transcript_clean1", "transcript_clean2")
         if keep_all_columns:
             return pairs_df, preprocessing_summary
-        return pairs_df[['videoId1', 'videoId2', 'fw.partialratio',
-                         'fw.sortratio', 'fw.setratio']], preprocessing_summary
+        return pairs_df[['videoId1', 'videoId2'] + [f'fw.{feature}' for feature in PAIR_FEATURES]], preprocessing_summary
 
 
-def add_transcript_to_video_pairs(video_pairs, transcripts, filename):
+def add_transcript_to_video_pairs(video_pairs, transcripts, filename=""):
     import warnings
     initial_length = len(video_pairs)
     transcripts['videoId'] = transcripts['videoId'].apply(str)
-    if ('id1' in video_pairs.columns) & ('id2' in video_pairs.columns):
-        id_name = 'id'
-    elif ('videoId1' in video_pairs.columns) & ('videoId2' in video_pairs.columns):
-        id_name = 'videoId'
-    video_pairs["videoId1"] = video_pairs[f"{id_name}1"].apply(lambda x: str(x).replace('www.youtube.com/shorts/', '').\
-                                                                                replace('www.youtube.com/watch?v=', '').\
-                                                                                replace('www.tiktok.com/@user/video/', ''))
-    video_pairs["videoId2"] = video_pairs[f"{id_name}2"].apply(lambda x: str(x).replace('www.youtube.com/shorts/', '').\
-                                                                                replace('www.youtube.com/watch?v=', '').\
-                                                                                replace('www.tiktok.com/@user/video/', ''))
-    video_pairs["id1,id2"] = video_pairs["videoId1"] + video_pairs["videoId2"]
+    video_pairs['id1'] = video_pairs['id1'].apply(str)
+    video_pairs['id2'] = video_pairs['id2'].apply(str)
+    video_pairs["id1,id2"] = video_pairs["id1"] + video_pairs["id2"]
     video_pairs = video_pairs.merge(
-        transcripts[["videoId", "transcript", "transcript_clean"]], left_on = "videoId1", right_on="videoId").rename(
+        transcripts[["videoId", "transcript", "transcript_clean"]], left_on = "id1", right_on="videoId").rename(
         columns={'transcript_clean':'transcript_clean1',
                 'transcript':'transcript1'}).drop(columns=['videoId'])
     video_pairs = video_pairs.merge(
-        transcripts[["videoId",  "transcript", "transcript_clean"]], left_on = "videoId2", right_on="videoId").rename(
+        transcripts[["videoId",  "transcript", "transcript_clean"]], left_on = "id2", right_on="videoId").rename(
         columns={'transcript_clean':'transcript_clean2',
                 'transcript':'transcript2',
                 'value':'fw.partialratio'}).drop(columns=['videoId'])
     if len(video_pairs) != initial_length:
-        warnings.warn(f"for {filename}, initial lenght: {initial_length}, curr lenght: {len(video_pairs)}")
+        warnings.warn(f"{filename}: initial lenght: {initial_length}, curr lenght: {len(video_pairs)}")
     video_pairs = video_pairs[video_pairs.transcript_clean1.str.len() > 50]
     video_pairs = video_pairs[video_pairs.transcript_clean2.str.len() > 50]
     return video_pairs

@@ -68,8 +68,10 @@ Video ids are text everywhere (TikTok `id` included): read the video files with
 
 `python -m scripts.train_matching_model` — trains the logistic-regression
 matching classifier (features: fuzzy partial, token sort and token set ratios
-between each video's first 2000 cleaned characters and the other video's full
-cleaned transcript) on all labeled pairs in the manual annotation files. Writes
+between each video's first `CUT_LENGTH` characters and the other video's full
+transcript) on all labeled pairs in the manual annotation files. The matching
+setting (`PREPROCESSING`, `CUT_LENGTH`: currently no preprocessing, cut 5000) is
+defined there once and used by the pair distances and the classification. Writes
 `data/model.pkl`, `data/best_thr.txt` (F1-maximizing threshold) and
 `data/pairs_of_transcripts/training_pairs.jsonl` (training pairs + features,
 read by notebook `03_model_training_diagnosis.ipynb` for diagnostics). Run after the
@@ -79,15 +81,20 @@ video jsonl files.
 `python -m scripts.evaluate_matching_methods` — compares feature sets (partial /
 sort / set ratios and their combinations) over the full grid of transcript
 preprocessings (every combination of accents, case, brackets and openers x every
-cut length: 96 variants) by 5-fold cross-validation on the same labeled pairs. Writes `data/pairs_of_transcripts/evaluation/matching_evaluation.csv`
-(shown in notebook `02_matching_preprocessing_evaluation.ipynb`) and the ratios per variant (`features_{variant}.csv`, reused
+cut length: 96 variants) by stratified 5-fold cross-validation on the same labeled
+pairs. Writes `data/pairs_of_transcripts/evaluation/matching_evaluation_folds.csv`
+(one row per variant x feature set x fold: threshold, accuracy, precision, recall,
+f1, confusion counts; shown in notebook `02_matching_preprocessing_evaluation.ipynb`)
+and the ratios per variant (`features_{variant}.csv`, reused
 on later runs: the variants without a cut take long; `--recompute` to redo them).
 
 ## Pair distances
 
 `scripts/compute_distances_w_preprocessing.py` computes the fuzzy-ratio features
 for candidate pairs (`data/pairs_of_transcripts/<pairs>_<year>.csv` ->
-`<pairs>_<year>_w_d.csv`, appended and resumable). Run from the repo root:
+`<pairs>_<year>_w_d_<setting>.csv`, e.g. `..._w_d_none_cut5000.csv`, appended and
+resumable; the setting in the name keeps distances of different settings apart).
+Run from the repo root:
 - `bash scripts/run_compute_polit_transcripts_matching.sh [year]` — politicians'/parties'
   own reposts; `..._news_...` — news channels' own reposts; `..._both_...` —
   politicians/parties x news. Year defaults to 2024.
@@ -97,7 +104,7 @@ for candidate pairs (`data/pairs_of_transcripts/<pairs>_<year>.csv` ->
 ## Pair classification and similarity graphs
 
 `python -m scripts.classify_and_build_graphs` — classifies the 2024 candidate
-pairs in `data/pairs_of_transcripts/*_2024_w_d.csv` with `data/model.pkl` /
+pairs in `data/pairs_of_transcripts/*_2024_w_d_<setting>.csv` with `data/model.pkl` /
 `data/best_thr.txt` (writes `data/pairs_of_transcripts/classified/*_classified.csv`),
 then builds one similarity graph per channel/party (videos as nodes, matches as
 edges) in `data/networks/{pp_only,news_only,diff,parties}_2024/`. Run after

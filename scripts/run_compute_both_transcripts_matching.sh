@@ -1,7 +1,8 @@
 #!/bin/bash -l
 # Politicians/parties x news pairs (YouTube and TikTok).
 # Computes the fuzzy-ratio features used by the matching model for the candidate
-# pairs of the given year (default 2024), appending to <pairs>_w_d.csv (resumable).
+# pairs of the given year (default 2024), appending to <pairs>_<year>_w_d_<setting>.csv
+# (resumable). Preprocessing and cut: the matching setting of scripts/train_matching_model.py.
 # Usage: bash scripts/run_compute_both_transcripts_matching.sh [year]
 
 cd "$(dirname "$0")/.."
@@ -15,8 +16,6 @@ for pairs in \
 do
   python -m scripts.compute_distances_w_preprocessing \
     --input_filename "data/pairs_of_transcripts/${pairs}_${YEAR}.csv" \
-    --output_filename "data/pairs_of_transcripts/${pairs}_${YEAR}_w_d.csv" \
     --year "$YEAR" \
-    --cut_transcripts 2000 \
     --chunksize 100
 done

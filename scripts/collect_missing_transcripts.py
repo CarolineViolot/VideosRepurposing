@@ -18,6 +18,8 @@ from scripts.project_config import CHANNEL_TYPES, YEARS
 
 PLATFORMS = ["youtube", "tiktok"]
 DEFAULT_COOKIES = "data/yt_cookies.txt"
+# faster-whisper settings of the transcription (also used to time it, scripts/matching_methods_comparison.py)
+WHISPER_MODEL_ARGS = dict(model_size_or_path="medium", device="cpu", compute_type="int8", cpu_threads=8)
 
 
 def save_transcript(video_id: str, result: dict, transcripts_dir: str):
@@ -171,7 +173,7 @@ def main():
             for channel_type in ([args.channel_type] if args.channel_type else CHANNEL_TYPES)
         ]
 
-    model = WhisperModel("medium", device="cpu", compute_type="int8", cpu_threads=8)
+    model = WhisperModel(**WHISPER_MODEL_ARGS)
     for platform, video_filepath, transcripts_dir, downloaded_videos_dir in runs:
         transcribe_missing(platform, video_filepath, transcripts_dir, downloaded_videos_dir,
                            keep_videos=args.keep_videos == "yes", cookies_path=args.cookies_path, model=model)
